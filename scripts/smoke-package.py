@@ -529,6 +529,12 @@ def run_investigation(args, source, case, original_sha, env, server):
     assert metadata["direct_evidence"] == [1], metadata
     scope = metadata["verification_scope"]
     assert references["verification_scope"] == review["result"]["verification_scope"] == scope
+    ledger = metadata["claim_ledger"]
+    assert ledger["version"] == 1 and ledger["limitations"]
+    assert ledger["summary"] == scope["claims"] == review["result"]["claim_review"]["summary"]
+    assert ledger["claims"] and all(0 < entry["line"] <= len(body.splitlines()) for entry in ledger["claims"])
+    for verdict in ("supported", "unresolved", "contradicted", "not_assessed"):
+        assert ledger["summary"][verdict] == sum(entry["status"] == verdict for entry in ledger["claims"])
     assert scope["cited_records"] == scope["originals_verified"] == 1
     assert scope["records_with_field_matches"] == scope["matched_field_checks"] == 0
     assert scope["matched_selectors"] == [] and scope["narrative_assessed_by_core"] is False

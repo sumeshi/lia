@@ -528,6 +528,7 @@ struct Capture {
     indexed_sources: Option<Value>,
     query_scope: Option<Value>,
     identifier_review: Option<Value>,
+    claim_review: Value,
     finding_link_review: Option<Value>,
     checked_at: Option<DateTime<Utc>>,
     invalidated: bool,
@@ -682,10 +683,7 @@ impl Reviews {
                 return Ok(page);
             }
             if request.add_checks {
-                ensure!(
-                    (1..=MAX_CHECKS).contains(&request.checks.len()),
-                    "Add or replace 1–{MAX_CHECKS} checks per request"
-                );
+                crate::report_review::validate_check_batch(request.checks.len(), true)?;
                 let mut replacements = BTreeSet::new();
                 let mut changed = Vec::new();
                 for check in &request.checks {
@@ -826,6 +824,7 @@ impl Reviews {
             indexed_sources: None,
             query_scope: None,
             identifier_review: None,
+            claim_review: Value::Null,
             finding_link_review: None,
             checked_at: None,
             invalidated: false,
@@ -1300,6 +1299,7 @@ impl Capture {
             self.indexed_sources = verified.indexed_sources;
             self.query_scope = verified.query_scope;
             self.identifier_review = verified.identifier_review;
+            self.claim_review = verified.claim_review;
             self.finding_link_review = verified.finding_link_review;
             self.missing_citations = verified.missing;
             self.checked_at = Some(Utc::now());
@@ -1376,6 +1376,11 @@ impl Capture {
         if self.timeline.mismatched > 0 {
             return Some(
                 "Timeline timestamps disagree with cited records. Verify the entire claim against each record, correct or withdraw unsupported claims and review again.",
+            );
+        }
+        if self.claim_review["blocking"].as_u64().unwrap_or(0) > 0 {
+            return Some(
+                "A direct claim conflicts with its cited evidence, clock or saved count. Correct the statement or its citation and review the draft again.",
             );
         }
         if matched.is_empty()
@@ -1477,6 +1482,7 @@ impl Capture {
             self.evidence.len(),
             self.evidence.values().filter(|v| v.is_verified()).count(),
         );
+        page["verification_scope"]["claims"] = self.claim_review["summary"].clone();
         let matched_records = matched.records;
         if let Some(audit) = self.citation_warnings.as_ref() {
             if page.get("citation_warning_summary").is_none() {
@@ -1533,6 +1539,13 @@ impl Capture {
                 }
                 ("timeline_pending", "lia_work_read", args)
             }
+        } else if self.claim_review["blocking"].as_u64().unwrap_or(0) > 0 {
+            let mut args = json!({"path":path,"expected_sha256":revision.draft_sha256});
+            if let Some(line) = self.claim_review["issues"][0]["draft_line"].as_u64() {
+                args["start_line"] = json!(line);
+                args["line_count"] = json!(1);
+            }
+            ("claims_pending", "lia_work_read", args)
         } else {
             // The caller has to supply a claim or an explanation. A bare
             // path here would just return this same review again.
@@ -1550,6 +1563,7 @@ impl Capture {
         page["unpassed_checks"] = json!(failed.len());
         page["narrative_assessed_by_core"] = json!(false);
         page["timeline"] = json!(self.timeline);
+        page["claim_review"] = self.claim_review.clone();
         if let Some(scope) = &self.query_scope {
             page["query_scope"] = scope.clone();
         }
@@ -1620,7 +1634,7 @@ impl Capture {
             page["field_check_args"] =
                 json!({"path":path,"expected_sha256":revision.draft_sha256,"add_checks":true});
             page["field_check_guidance"] = json!(format!(
-                "No fields matched verified originals on this revision. Copy the keys inside field_check_args to the top level and add checks (up to {MAX_CHECKS}). For actor, target and outcome, set role and set equals to the value asserted in the draft. Compare linked IDs in a separate check with equals set to {{evidence_id,field}}. If no field applies, send path and no_field_checks_reason explaining why."
+                "No field match on this revision. field_check_args is incomplete until you add checks at the top level. Start with one cited original. Set evidence_id to its number, field to its exact key and equals to the value asserted in the draft. Use up to {MAX_CHECKS} checks per call. If no field applies, send only path and no_field_checks_reason explaining why."
             ));
         }
         self.offer_recheck(page, ledger);
@@ -1965,6 +1979,7 @@ mod tests {
             "reviewed_markdown_sha256":draft.trim_end(),"next_offset":next,
             "unresolved_citations":unresolved,"unpassed_checks":unpassed,"items":items});
         let verified = MechanicalReview {
+            claim_review: Value::Null,
             indexed_sources: None,
             query_scope: None,
             identifier_review: None,
@@ -2628,6 +2643,30 @@ mod tests {
         let receipt = reviews.completed(&state, SESSION, PATH, current)?;
         assert_eq!(receipt.current_passed_checks, 24);
         assert_eq!(receipt.checks[23]["attempts"].as_array().unwrap().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_batches_leave_the_review_pending_with_distinct_repairs() -> Result<()> {
+        let (_temp, state) = state()?;
+        let mut reviews = Reviews::default();
+        let current = revision("draft");
+        let first = reviews.page(&state, SESSION, start(), current, |_| {
+            page("draft", None, vec![card(1, None)])
+        })?;
+        for (n, help) in [
+            (0, "evidence_id, field and equals"),
+            (MAX_CHECKS + 1, "None applied"),
+        ] {
+            let batch = vec![json!({"evidence_id":1,"field":"count","equals":5}); n];
+            let input = request(json!({"path":PATH,"snapshot":first["snapshot"],
+                "add_checks":true,"checks":batch}));
+            let error = reviews
+                .page(&state, SESSION, input, current, |_| panic!())
+                .unwrap_err();
+            assert!(error.to_string().contains(help), "{error}");
+            assert!(reviews.completed(&state, SESSION, PATH, current).is_err());
+        }
         Ok(())
     }
 

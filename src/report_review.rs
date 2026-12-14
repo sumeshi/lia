@@ -41,6 +41,18 @@ const OBSERVED_NODES: usize = 32;
 const OBSERVED_VALUE_BYTES: usize = 160;
 const MAX_FIELDS: usize = 8;
 pub(crate) const MAX_CHECKS: usize = 8;
+
+pub(crate) fn validate_check_batch(count: usize, adding: bool) -> Result<()> {
+    ensure!(
+        !adding || count > 0,
+        "No checks supplied. Include checks alongside add_checks:true, with evidence_id, field and equals for each assertion. To inspect the draft without adding checks, send path alone."
+    );
+    ensure!(
+        count <= MAX_CHECKS,
+        "Received {count} checks. None applied. Submit the first {MAX_CHECKS} in checks, then submit the rest in batches of up to {MAX_CHECKS} using add_checks:true against the same draft."
+    );
+    Ok(())
+}
 const MAX_EXPECTED_BYTES: usize = 256;
 const REVIEW_SOURCES: usize = 2;
 const FINDING_TIME_BYTES: usize = 1024;
@@ -263,6 +275,7 @@ pub(crate) struct MechanicalReview {
     pub(crate) indexed_sources: Option<Value>,
     pub(crate) query_scope: Option<Value>,
     pub(crate) identifier_review: Option<Value>,
+    pub(crate) claim_review: Value,
     pub(crate) finding_link_review: Option<Value>,
     pub(crate) missing: Vec<String>,
     pub(crate) checks: Option<Value>,
@@ -412,8 +425,21 @@ impl ReviewScope {
                 }
             }
         }
-        let sample_bytes = identifiers.sample_bytes();
-        for record in ingest::read_citation_spans(conn, &known, sample_bytes, cancelled)? {
+        let sample_bytes = identifiers
+            .sample_bytes()
+            .max(crate::report_claims::SAMPLE_BYTES);
+        let samples = ingest::read_citation_spans(conn, &known, sample_bytes, cancelled)?;
+        let claim_review = crate::report_claims::Ledger::inspect(
+            conn,
+            state,
+            markdown,
+            citations,
+            self,
+            &samples,
+            &BTreeSet::new(),
+        )?
+        .preview();
+        for record in samples {
             source_ids.insert(record.source_id);
             let audit = evidence_audit(&record);
             if sample_bytes > 0
@@ -535,6 +561,7 @@ impl ReviewScope {
         let mut review =
             MechanicalReview {
                 evidence,
+                claim_review,
                 identifier_review: identifiers.finish(&self.evidence, &finding_records),
                 finding_link_review: crate::report_links::review(markdown, citations, &self.findings),
                 finding_records,
@@ -621,10 +648,7 @@ pub(crate) fn read(
             request.fields.is_none() && request.offset.is_none(),
             "Supply checks to add without fields or an offset"
         );
-        ensure!(
-            (1..=MAX_CHECKS).contains(&request.checks.len()),
-            "Add 1–{MAX_CHECKS} checks per request"
-        );
+        validate_check_batch(request.checks.len(), true)?;
     }
     let fields = request.fields.unwrap_or_default();
     ensure!(
@@ -852,6 +876,12 @@ pub(crate) fn read(
             .issues
             .iter_mut()
             .chain(&mut checked.timeline.timestamp_warnings)
+            .chain(
+                checked.claim_review["issues"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(
                 checked
                     .identifier_review
@@ -1518,10 +1548,7 @@ fn plan_checks(
             .any(|field| decoder_applies(field, path))),
         "Every JSON-string decode path must be a selected preview or check field or its ancestor"
     );
-    ensure!(
-        checks.len() <= MAX_CHECKS,
-        "Report review accepts up to {MAX_CHECKS} field checks"
-    );
+    validate_check_batch(checks.len(), false)?;
     let mut by_record: BTreeMap<i64, Vec<FieldCheck>> = BTreeMap::new();
     let mut selected = BTreeMap::<i64, Vec<String>>::new();
     for check in checks {

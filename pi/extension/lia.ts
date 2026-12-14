@@ -408,7 +408,7 @@ const RESULT_FIELDS = [
   "id", "ref", "citation", "path", "query_id", "report_id", "finding_id", "todo_id", "inventory_id",
   "record_id", "record_ids", "source_id", "evidence", "query_ids", "sha256", "draft_sha256",
   "timestamp_warning", "timestamp_coverage", "timestamp_validation",
-  "review_state", "before_publish", "rendered_changes", "snapshot", "next_tool", "next_args", "next_page_scope", "pagination_limit", "next_offset", "next_after_id",
+  "review_state", "claim_review", "before_publish", "rendered_changes", "snapshot", "next_tool", "next_args", "next_page_scope", "pagination_limit", "next_offset", "next_after_id",
   "next_before", "open_todos_next_offset", "offset", "offset_unit", "citation_warning_next_args",
   "verification_scope", "recheck_args", "recheck_summary", "finding_link_review", "field_literal_review",
   "field_check_args", "field_check_guidance", "timeline", "timeline_guidance", "no_field_checks_reason",
@@ -450,7 +450,14 @@ function compactResult(value: ObjectValue, bytes: number, durable: boolean): Obj
     // Preserve the review advice alongside timeline conflicts and repairs.
     // Reserve 6 KiB for failed checks and 2 KiB for the presentation envelope.
     const budget = result.review_state ? MAX_MODEL_RESULT_BYTES - 8 * 1024 - Buffer.byteLength(JSON.stringify(response)) : 8 * 1024;
-    const summary = presentFields(result, RESULT_FIELDS, budget);
+    let prioritized = result;
+    if (object(result.claim_review) && Array.isArray(result.claim_review.issues)
+      && Buffer.byteLength(JSON.stringify(result.claim_review)) > 4000) {
+      const { summary, blocking, guidance, issues } = result.claim_review;
+      const first = issues.slice(0, 3).filter(object).map(({ line, status, blocking, reasons }) => ({ line, status, blocking, reasons }));
+      prioritized = { ...result, claim_review: { summary, blocking, guidance, issues: first, truncated: true } };
+    }
+    const summary = presentFields(prioritized, RESULT_FIELDS, budget);
     let remaining = 6 * 1024;
     // Core bounds the pending check list separately. Retain actionable
     // failures ahead of preview cards even when the combined page is large.
@@ -1673,7 +1680,7 @@ export default async function lia(pi: ExtensionAPI) {
         }
         // Filter on the full citation index, before any presentation-only omissions.
         const pairs = status === "completed" && tool.name === "report_review" && !progress.suggestedAtReview
-          && object(value.result) && ["field_review_needed", "checks_pending", "publishable"].includes(String(value.result.review_state))
+          && object(value.result) && ["field_review_needed", "checks_pending", "claims_pending", "publishable"].includes(String(value.result.review_state))
           ? progress.comparisons.suggest(value.result) : undefined;
         // Keep the citation cards and corrections together if the duplicate
         // compact lookup index alone would force a lossy summary of this page.
