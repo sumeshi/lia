@@ -48,6 +48,7 @@ const GROUP_CAPTURE_TTL: Duration = Duration::from_secs(300);
 mod catalog;
 mod import;
 mod read_guidance;
+mod report_format;
 
 pub(crate) use catalog::{sqlite_mutation, tools};
 use import::{import_tool, source_schema};
@@ -512,6 +513,9 @@ impl Context<'_> {
             if serde_json::to_vec(&retry)?.len() <= 2048 {
                 page["next_args"] = Value::Object(retry);
             }
+        }
+        if page["publishable"] == true {
+            page["fenced_blocks"] = report_format::fences(markdown);
         }
         Ok(page)
     }

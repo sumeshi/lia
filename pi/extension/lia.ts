@@ -6,6 +6,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { StopReason } from "@earendil-works/pi-ai";
 import { CustomEditor, type CompactionEntry, type ExtensionAPI, type ExtensionContext, type Skill } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { OutputFormat } from "./report-format.ts";
 import { RecordComparisons } from "./comparisons.ts";
 import { InvestigationLeads, ReportProgress } from "./leads.ts";
 import { DraftProgress, restoreLeads, operatorMessages, registerCaseCompaction, type ReplayStats } from "./compaction.ts";
@@ -408,7 +409,7 @@ const RESULT_FIELDS = [
   "id", "ref", "citation", "path", "query_id", "report_id", "finding_id", "todo_id", "inventory_id",
   "record_id", "record_ids", "source_id", "evidence", "query_ids", "sha256", "draft_sha256",
   "timestamp_warning", "timestamp_coverage", "timestamp_validation",
-  "review_state", "claim_review", "before_publish", "rendered_changes", "snapshot", "next_tool", "next_args", "next_page_scope", "pagination_limit", "next_offset", "next_after_id",
+  "review_state", "claim_review", "output_format", "before_publish", "rendered_changes", "snapshot", "next_tool", "next_args", "next_page_scope", "pagination_limit", "next_offset", "next_after_id",
   "next_before", "open_todos_next_offset", "offset", "offset_unit", "citation_warning_next_args",
   "verification_scope", "recheck_args", "recheck_summary", "finding_link_review", "field_literal_review",
   "field_check_args", "field_check_guidance", "timeline", "timeline_guidance", "no_field_checks_reason",
@@ -1187,6 +1188,7 @@ export default async function lia(pi: ExtensionAPI) {
   const validationReplies = new Map<string, ObjectValue>();
   // Only retain one complete, rejected write in this turn. An append is
   // bound to the original path and a subsequent read of its revision.
+  let outputFormat = new OutputFormat("");
   let rejectedDraft: { key: string; content: string; append?: { path: string; revision?: string } } | undefined;
   const progress = new ProgressObserver();
 
@@ -1334,6 +1336,7 @@ export default async function lia(pi: ExtensionAPI) {
         + JSON.stringify([...skills.values()].map(skillDescription));
     }
     if (trace) await finishTurn("cancelled");
+    outputFormat = new OutputFormat(event.messageType === "user" ? credentials.text(event.prompt) : "", automatic);
     const session = ctx.sessionManager.getSessionId();
     traceOutcome = "completed";
     activeRequest = undefined;
@@ -1607,6 +1610,8 @@ export default async function lia(pi: ExtensionAPI) {
           toolReceipts.set(toolCallId, { status: "not_executed", code });
           return modelResult({ code, error: "Report not published. Check the other results, then call lia_finalize_report alone." }, true);
         }
+        const formatted = tool.name === "work_write" ? outputFormat.draft(args) : undefined;
+        if (formatted) args = formatted;
         if (tool.name === "work_write" && Object.hasOwn(args, "retry_content")) {
           if (!rejectedDraft || args.retry_content !== rejectedDraft.key || typeof args.path !== "string"
             || credentials.inValue(rejectedDraft.content)) {
@@ -1665,6 +1670,10 @@ export default async function lia(pi: ExtensionAPI) {
         if (tool.name === "work_write" && status !== "failed") rejectedDraft = undefined;
         if (mutating) saveOperation({ ...operation, status });
         const value: ObjectValue = { ...reply, status, operation_id: id };
+        if (formatted && status === "completed") value.format_notice = "Applied the requested Markdown fence. The JSON bytes are unchanged.";
+        if (tool.name === "report_review" && status === "completed" && object(value.result)) {
+          outputFormat.review(value.result);
+        }
         // Optional context must never crowd out evidence, checks or pagination.
         if (object(value.result) && (value.result.tail_preview || value.result.investigation_review || value.result.field_hint)
           && Buffer.byteLength(JSON.stringify(value)) > MAX_MODEL_RESULT_BYTES) {
@@ -1735,6 +1744,7 @@ export default async function lia(pi: ExtensionAPI) {
           && typeof reply.result.path === "string" ? reply.result : undefined;
         toolReceipts.set(toolCallId, {
           operation_id: id, status, code: reply.code, repetition: repetitionTrace(advisory),
+          normalized_json_tag: formatted ? true : undefined,
           ...(published && { ends_turn: true, report_id: published.id }),
           investigation_leads: leadCounts(leads),
           comparison_candidates: presented.comparison_candidates ? pairs?.checks.length : undefined,

@@ -321,7 +321,7 @@ def verify_archive(archive, root):
     if os.name != "nt":
         binary.chmod(0o700)
         (app / "pi" / "node" / "bin" / "node").chmod(0o700)
-    for module in ("compaction", "comparisons"):
+    for module in ("compaction", "comparisons", "report-format"):
         subprocess.run([str(app / "pi" / "node" / "bin" / f"node{suffix}"), "--no-warnings",
                         str(Path(__file__).with_name(f"test-{module}.mjs")),
                         str(app / "pi" / "extension" / f"{module}.ts")], check=True)
