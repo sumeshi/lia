@@ -277,6 +277,22 @@ async fn run() -> Result<()> {
         signal_event.notify_waiters();
     })?;
 
+    let previous_report = if automatic {
+        state.report_page(1, None)?["items"][0]["id"].as_i64()
+    } else {
+        None
+    };
+    let files = case_files::CaseFiles::new(&workspace.root, input.report_dir.as_deref())?;
+    let start_checkpoint = if automatic {
+        files
+            .start_checkpoint(previous_report, &|path, roots| {
+                inventory::protected_path(&conn, path, roots)
+            })
+            .inspect_err(|error| eprintln!("Cannot save investigation start record: {error:?}"))
+            .ok()
+    } else {
+        None
+    };
     if !input.paths.is_empty() {
         let options = ImportOptions {
             excluded_paths,
@@ -291,16 +307,7 @@ async fn run() -> Result<()> {
         eprintln!("{}", terminal_text(&discovered?.to_string()));
     }
 
-    let previous_report = if automatic {
-        state.report_page(1, None)?["items"][0]["id"].as_i64()
-    } else {
-        None
-    };
-    let api = case_api(
-        workspace.clone(),
-        conn.try_clone()?,
-        input.report_dir.as_deref(),
-    )?;
+    let api = case_api(workspace.clone(), conn.try_clone()?, files)?;
     if automatic {
         api.expect_report(state_path, previous_report)?;
     }
@@ -346,6 +353,11 @@ async fn run() -> Result<()> {
                 .filter(|id| Some(*id) != previous_report)
                 .ok_or(InvestigationExit::Incomplete)?;
             eprintln!("Saved report #{saved}");
+            if let Some(record) = start_checkpoint
+                && let Err(error) = record.published(saved)
+            {
+                eprintln!("Cannot update investigation start record: {error:?}");
+            }
         }
         Ok(())
     });
@@ -385,14 +397,13 @@ fn check_input_separation(conn: &duckdb::Connection, protected: &[PathBuf]) -> R
 fn case_api(
     workspace: Arc<Workspace>,
     conn: duckdb::Connection,
-    report_dir: Option<&Path>,
+    files: case_files::CaseFiles,
 ) -> Result<Arc<core::Api>> {
     let tools = core_tools::tools();
     let catalog = serde_json::to_value(&tools)?;
     let state_path = workspace.state_path();
     let receipt_path = state_path.clone();
     let state = State::open(&state_path)?;
-    let files = case_files::CaseFiles::new(&workspace.root, report_dir)?;
     let case_id = workspace.case_id()?;
     let interrupt = conn.interrupt_handle();
     let worker = Mutex::new((

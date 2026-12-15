@@ -41,7 +41,8 @@ impl Case {
             workspace.state_path(),
             Arc::clone(&cancelled),
         );
-        let api = super::case_api(workspace, conn.try_clone()?, None)?;
+        let files = crate::case_files::CaseFiles::new(&workspace.root, None)?;
+        let api = super::case_api(workspace, conn.try_clone()?, files)?;
         Ok(Self {
             api,
             conn,
