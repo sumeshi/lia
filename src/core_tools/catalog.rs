@@ -223,7 +223,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ("preview_import", "Test structure and clock on a bounded prefix. If suggested_parser fits, preview it in options.parser. Check timestamp_validation before using index_args. Verify coverage after indexing.", json!({
             "id":{"type":"integer","minimum":1}, "options":options
         }), json!(["id"])),
-        ("index_source", "Index or refresh a registered file. Check parse_recovery and timestamp_status_counts. Preview corrections before reindexing and verify the new coverage.", json!({
+        ("index_source", "Index or refresh a registered file. Preview corrections before reindexing. A parser that loses usable timestamps can be rejected. Check parse_recovery and timestamp_coverage before inferring order or absence.", json!({
             "id":{"type":"integer","minimum":1},
             "options":{"type":"object","description":"Copy index_args after verifying the preview. Set optional group_index directly under options."},
             "replace_scope":{"type":"boolean","description":"Replace the current index scope and retain the previous one for exact historical citations."}

@@ -653,6 +653,8 @@ fn with_failure_code(mut reply: Value) -> Value {
                 "invalid_report_citation"
             } else if error.starts_with("Timestamp format conflict: ") {
                 "timestamp_format_conflict"
+            } else if error.starts_with("Timestamp coverage loss: ") {
+                "timestamp_coverage_loss"
             } else {
                 "tool_failed"
             }
