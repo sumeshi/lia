@@ -126,24 +126,26 @@ impl Counts {
             .flat_map(|c| c.queries.iter().copied())
             .take(64)
             .collect();
-        let mut results = Self::default();
-        results.gap_lines = claims
-            .iter()
-            .filter(|c| GAP.is_match(c.text))
-            .map(|c| c.line)
-            .take(5)
-            .collect();
-        results.gap_records = samples
-            .iter()
-            .filter(|r| {
-                !r.truncated
-                    && r.payload_available
-                    && evidence_audit(r).is_verified()
-                    && (GAP.is_match(&r.raw_message) || GAP_FIELD.is_match(&r.raw_message))
-            })
-            .map(|r| format!("E{}", r.record_id))
-            .take(5)
-            .collect();
+        let mut results = Self {
+            gap_lines: claims
+                .iter()
+                .filter(|c| GAP.is_match(c.text))
+                .map(|c| c.line)
+                .take(5)
+                .collect(),
+            gap_records: samples
+                .iter()
+                .filter(|r| {
+                    !r.truncated
+                        && r.payload_available
+                        && evidence_audit(r).is_verified()
+                        && (GAP.is_match(&r.raw_message) || GAP_FIELD.is_match(&r.raw_message))
+                })
+                .map(|r| format!("E{}", r.record_id))
+                .take(5)
+                .collect(),
+            ..Self::default()
+        };
         if ids.is_empty() {
             return Ok(results);
         }
