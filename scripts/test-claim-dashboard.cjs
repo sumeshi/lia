@@ -66,7 +66,8 @@ async function check(browser, width) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const executable = process.env.CHROME_BIN;
+  const browser = await chromium.launch(executable ? { executablePath: executable } : { channel: "chrome" });
   try {
     for (const width of [380, 1312]) await check(browser, width);
   } finally {

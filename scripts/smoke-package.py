@@ -1082,6 +1082,42 @@ def verify_investigation_leads(payload, call, field):
     assert "x" * 128 not in json.dumps(leads)
 
 
+def verify_clock_and_draft_recovery(binary, root, env, server):
+    case = root / "review and publication"
+    source = root / "clock.jsonl"
+    source.write_text('{"timestamp":"2025-07-08T22:33:44.1234567Z UTC","action":"ordinary"}\n')
+    create, review, publish = DEFAULT_REPORT_STEPS
+    path = create[2]["path"]
+    block = '\n```json\n[{"action":"ordinary"}]\n```\n'
+    bad = {"id": 1, "options": {"parser": {"type": "native", "timestamp_field": "/timestamp"}}}
+    # An empty search or a repeated review should never disable the next valid request.
+    steps = [
+        ("bad-clock", "lia_index_source", bad),
+        ("index-clock", "lia_index_source", {"id": 1}),
+        *((f"miss-{i}", "lia_query", {"text": f"missing-{i}"}) for i in range(5)),
+        ("match", "lia_query", {"text": "ordinary"}),
+        ("original", "lia_read", {"id": "E1"}),
+        (create[0], create[1], dict(create[2], content=create[2]["content"] + block)),
+        review,
+        *((f"revisit-{i}", "lia_report_review", {"path": path}) for i in range(4)),
+        publish,
+    ]
+    _, _, last = run_steps(
+        [str(binary), "-w", str(case), "investigate", str(source),
+         "--prompt", "Include a fenced JSON block named event-list."],
+        env, server, steps, EXPLICIT_TOKEN,
+    )
+    assert read_tool_reply(last, "bad-clock")["code"] == "timestamp_coverage_loss"
+    assert read_result(last, "index-clock")["timestamp_coverage"] == {"utc": 1, "local": 1, "records": 1}
+    assert len(read_result(last, "match")["items"]) == 1
+    assert read_result(last, "revisit-3")["publishable"]
+    assert block.replace("```json", "```event-list") in (case / "reports" / path).read_text(encoding="utf-8")
+    partials = case / "partials"
+    [status] = partials.glob("run-*.status.json")
+    assert json.loads(status.read_text())["published_report_id"] == published_result(case, publish[0])["id"]
+    assert "Superseded" in (partials / path).read_text(encoding="utf-8")
+
+
 def verify_default_investigation(binary, root, env, server):
     case = root / "default objective case"
     source = root / "actions.jsonl"
@@ -1600,6 +1636,7 @@ def main():
                 portable_files = {item.name: item.read_bytes() for item in portable_profile.iterdir() if item.is_file()}
                 override_env = dict(env, LIA_PI_PROFILE=str(explicit_profile))
                 evidence, report, metadata = run_investigation(args, source, case, sha256(raw).hexdigest(), override_env, server)
+                verify_clock_and_draft_recovery(binary, root, override_env, server)
                 verify_default_investigation(binary, root, override_env, server)
                 verify_custom_reporting(binary, root, override_env, server)
                 verify_case_compaction(binary, root, source, override_env, server)
