@@ -75,4 +75,5 @@ jobs:
         with:
           path: ${{ steps.package.outputs.archive }}
           archive: false
+          retention-days: 3
           if-no-files-found: error
